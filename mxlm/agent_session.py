@@ -212,7 +212,10 @@ class AgentSession:
         chat_kwargs = {"continue_final_message": True} if continue_final_message else {}
         turn = 0
         while True:
-            tool_calls = self.pending_tool_calls
+            # A partial tool call must be continued before it can be executed.
+            tool_calls = (
+                [] if chat_kwargs.get("continue_final_message") else self.pending_tool_calls
+            )
             if tool_calls:
                 names = [tool_call["function"]["name"] for tool_call in tool_calls]
                 need_approval = any(
@@ -234,7 +237,8 @@ class AgentSession:
             messages = self.trajectory["messages"] = self.chat_api(
                 self.trajectory, return_traj=True, **chat_kwargs
             )["trajectory"]["messages"]
-            chat_kwargs = {}  # Only the first request continues the final message
+            # Only the first request continues the final message.
+            chat_kwargs.pop("continue_final_message", None)
             turn += 1
             if not self.pending_tool_calls:
                 break

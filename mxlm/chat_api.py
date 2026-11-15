@@ -76,6 +76,7 @@ class ChatAPI:
         is_reasoning=None,  # is this model a reasoning model.
         protocol="openai_chat",  # "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini_generate_content"
         reasoning_key=None,  # "reasoning" | "reasoning_content" of openai_chat server, None to infer
+        name_or_path=None,  # Response template identity, defaults to the API model name
         **default_kwargs,
     ):
         # import openai as openai
@@ -119,6 +120,11 @@ class ChatAPI:
             top_p=top_p,
         )
         self.default_kwargs.update(default_kwargs)
+        from .response_templates import build_response_template
+
+        self.response_template = build_response_template(
+            dict(name_or_path=name_or_path or self.model)
+        )
         self.parser = parser
         self.is_reasoning = is_reasoning  # If set None, it will be automatically set a boolen on the first request
 
@@ -162,6 +168,8 @@ class ChatAPI:
                 for k, v in message.items()
                 if k not in ["finish_reason", "sidecar"]
             }
+            if message["role"] == "assistant":
+                message.setdefault("content", None)
             if "reasoning" in message:
                 reasoning = message.pop("reasoning")
                 for key in reasoning_keys:
@@ -342,8 +350,9 @@ class ChatAPI:
         - Refusals return normally in the Chat Completions format for the caller to handle:
             finish_reason="content_filter" means the platform blocked it (e.g. Anthropic's refusal, Gemini's blocks),
             and message["refusal"] is the refusal text if any (e.g. by OpenAI, or Anthropic's explanation)
-        - continue_final_message=True (openai_chat only) continues the flat final assistant message,
-            the new message is the complete one, which replaces the final message
+        - continue_final_message=True (openai_chat only) continues the final assistant message.
+            With response_template, render the partial message and parse the completed response;
+            without it, only plain content can be continued. 
         - Support old completions API when set `completions=True`
         - Support cache when set `cache=True`, cache at /tmp/mxlm-tmp/cache
         """
@@ -363,13 +372,40 @@ class ChatAPI:
             assert (
                 self.protocol == "openai_chat"
             ), "Only openai_chat supports continue_final_message"
-            assert not messages[-1].get("reasoning") and not messages[-1].get(
-                "tool_calls"
-            ), "Only the flat final message without reasoning and tool_calls can be continued for now"
+            assert messages[-1]["role"] == "assistant", messages[-1]
+            if self.response_template is not None:
+                final_message = messages[-1]
+                if "reasoning_content" in final_message:
+                    final_message = dict(
+                        final_message,
+                        reasoning=final_message.get("reasoning")
+                        or final_message["reasoning_content"],
+                    )
+                prefix = self.response_template.apply(final_message)["templated_prompt"]
+                messages = messages[:-1] + [dict(role="assistant", content=prefix)]
+                kwargs["skip_special_tokens"] = False
+                if kwargs.get("tools"):
+                    kwargs["tool_choice"] = "none"
+            else:
+                assert not any(
+                    messages[-1].get(key)
+                    for key in ("reasoning", "reasoning_content", "tool_calls")
+                ), (
+                    "Structured continuation requires a matching response template; set name_or_path"
+                )
+                messages = messages[:-1] + [dict(messages[-1])]
+            kwargs["add_generation_prompt"] = False
+            model_name = kwargs["model"].lower()
+            if "kimi" in model_name or "qwen" in model_name:
+                messages[-1]["partial"] = True
+            if "deepseek" in model_name:
+                messages[-1]["prefix"] = True
         is_completions = kwargs.pop("completions") if "completions" in kwargs else False
         if not is_completions:
             for message in messages:
-                assert "role" in message and "content" in message, message
+                assert "role" in message and (
+                    "content" in message or message["role"] == "assistant"
+                ), message
         if "stream" in kwargs:
             kwargs["stream"] = bool(kwargs["stream"])
 
@@ -473,6 +509,62 @@ class ChatAPI:
                     message.get("content") or ""
                 )
             messages = messages[:-1]
+            if self.response_template is not None:
+                response_text = message.get("content") or prefix
+                generated_reasoning = message.get("reasoning")
+                # Normalization drops empty reasoning, so inspect the raw response here.
+                if generated_reasoning or (
+                    message.get("finish_reason") == "stop"
+                    and any(
+                        d["choices"][0]["message"].get(key) == ""
+                        for key in ("reasoning", "reasoning_content")
+                    )
+                ):
+                    # Some servers split only the generated suffix into response channels.
+                    generated_reasoning = generated_reasoning or ""
+                    generated_content = response_text[len(prefix) :]
+                    if generated_content:
+                        prefix_message = self.response_template.parse(
+                            prefix, messages=messages, tools=kwargs.get("tools")
+                        )
+                        if (
+                            "reasoning" in prefix_message
+                            and "content" not in prefix_message
+                            and "tool_calls" not in prefix_message
+                            and prefix_message.get("finish_reason") != "reasoning_end"
+                        ):
+                            generated_reasoning += (
+                                self.response_template.reasoning_end_marker
+                            )
+                    response_text = prefix + generated_reasoning + generated_content
+                parsed_message = self.response_template.parse(
+                    response_text,
+                    messages=messages,
+                    tools=kwargs.get("tools"),
+                    finish_reason=message.get("finish_reason"),
+                )
+                if message.get("tool_calls") and message["tool_calls"] != [{}]:
+                    # Server-parsed calls follow any calls already contained in the prefix.
+                    tool_calls = parsed_message.get("tool_calls", [])
+                    parsed_message["tool_calls"] = (
+                        [] if tool_calls == [{}] else tool_calls
+                    ) + message["tool_calls"]
+                    parsed_message = self.response_template.parse(
+                        self.response_template.apply(parsed_message)[
+                            "templated_prompt"
+                        ],
+                        messages=messages,
+                        tools=kwargs.get("tools"),
+                        finish_reason=message.get("finish_reason"),
+                    )
+                message = {
+                    key: value
+                    for key, value in message.items()
+                    if key
+                    not in ("reasoning", "content", "tool_calls", "finish_reason")
+                }
+                message.update(parsed_message)
+                new_messages = [message]
         if self.is_reasoning is None and (
             message.get("content") or message.get("tool_calls")
         ):
@@ -500,7 +592,7 @@ class ChatAPI:
                 return d
             elif return_messages:
                 return d["new_messages"]
-        return new_messages[-1]["content"]
+        return new_messages[-1].get("content") or ""
 
     @property
     def model(self):

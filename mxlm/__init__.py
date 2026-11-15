@@ -2,6 +2,7 @@
 
 from .__info__ import __version__, __description__
 from .chat_api import ChatAPI
+from .response_templates import build_response_template
 from .agent_session import AgentSession
 from .chatmd_utils import messages_to_chatmd, chatmd_to_messages
 from .mxlm_utils import (
