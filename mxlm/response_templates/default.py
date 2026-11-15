@@ -109,10 +109,20 @@ class DefaultResponseTemplate:
     until the first call record begins.
     """
 
+    default_name_or_path = "onpanda/default"
+
+    @staticmethod
+    def match(response_template=None):
+        return (
+            (response_template or {}).get("name_or_path") or ""
+        ).lower() == "onpanda/default"
+
     def __init__(self, response_template=None, special_tokens=None):
         special_tokens = special_tokens or {}
-        self.config = response_template or {}
-        self.name_or_path = self.config.get("name_or_path")
+        self.name_or_path = (
+            (response_template or {}).get("name_or_path") or self.default_name_or_path
+        )
+        self.config = dict(response_template or {}, name_or_path=self.name_or_path)
         self.reasoning_marker = special_tokens.get(
             "reasoning", _special_marker("reasoning")
         )
@@ -443,6 +453,7 @@ def test_default_response_template():
             canonical_cases[4][0][mapping["key_path"][0]],
             "key_path_prompt_mapping range",
         )
+    import boxx.g
     return len(canonical_cases)
 
 

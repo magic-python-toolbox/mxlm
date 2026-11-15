@@ -250,11 +250,15 @@ def test_consistency_with_tokenizer(response_template):
 
 if __name__ == "__main__":
     with mximport.inpkg():
-        from . import RESPONSE_TEMPLATE_CLASSES, CorrectionCallResponseTemplate
+        from . import (
+            RESPONSE_TEMPLATE_CLASSES,
+            CorrectionCallResponseTemplate,
+            DefaultResponseTemplate,
+        )
 
     for template_class in RESPONSE_TEMPLATE_CLASSES:
-        # This serialization format has no corresponding native model tokenizer.
-        if template_class is CorrectionCallResponseTemplate:
+        # These serialization formats have no corresponding native model tokenizer.
+        if template_class in (CorrectionCallResponseTemplate, DefaultResponseTemplate):
             continue
         response_template = template_class()
         test_consistency_with_tokenizer(response_template)

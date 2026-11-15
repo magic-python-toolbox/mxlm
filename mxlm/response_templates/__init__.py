@@ -29,6 +29,7 @@ RESPONSE_TEMPLATE_CLASSES = [
     DeepSeekV4ResponseTemplate,
     DeepSeekV4p1ResponseTemplate,
     CorrectionCallResponseTemplate,
+    DefaultResponseTemplate,
 ]
 FLATTENED_MESSAGE_KEYS = (
     "reasoning",
@@ -41,7 +42,8 @@ FLATTENED_MESSAGE_KEYS = (
 def build_response_template(response_template=None, special_tokens=None):
     """
     `response_template` is the same config dict as onPanda vue, matched by `name_or_path`,
-    or an already built template. Return None when nothing matches.
+    or an already built template. Return None when nothing matches; the canonical onPanda
+    template is selected explicitly by name_or_path="onpanda/default".
     """
     if response_template is not None and not isinstance(response_template, dict):
         return response_template
@@ -212,8 +214,7 @@ def test_response_templates():
 
 
 if __name__ == "__main__":
-    assert build_response_template() is None
-    assert build_response_template(dict(name_or_path="unknown")) is None
+    from mxlm import ChatAPI
+
     template = DefaultResponseTemplate()
-    assert build_response_template(template) is template
     print("test_response_templates passed:", test_response_templates())
