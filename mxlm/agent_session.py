@@ -173,8 +173,9 @@ class AgentSession:
     ):
         """
         Request the model and call its tool calls in turn, until the model stops calling tools.
-        Returns dict(trajectory, new_message_count) like ChatAPI's return_traj.
-
+        Returns dict(trajectory, new_message_count, responses). The first two follow ChatAPI's
+        return_traj; responses collects its response objects in request order for this invocation
+        only.
         The loop pauses and returns with self.pending_tool_calls, when a tool call has no callable in self.tool_name_to_call,
         or requires approval beyond auto_approve_run_num. Then continue by one of:
         - new_messages=[{"role": "tool", "content": ...}, None, ...]: one for each pending tool call in order,
@@ -211,6 +212,7 @@ class AgentSession:
         old_message_count = len(messages) - bool(continue_final_message)
         chat_kwargs = {"continue_final_message": True} if continue_final_message else {}
         turn = 0
+        responses = []
         while True:
             # A partial tool call must be continued before it can be executed.
             tool_calls = (
@@ -234,9 +236,12 @@ class AgentSession:
                 messages += [self.call_tool(tool_call) for tool_call in tool_calls]
             if max_turns and turn == max_turns:
                 raise RuntimeError(f"The agentic loop needs more than {max_turns=}")
-            messages = self.trajectory["messages"] = self.chat_api(
+            traj_result = self.chat_api(
                 self.trajectory, return_traj=True, **chat_kwargs
-            )["trajectory"]["messages"]
+            )
+            messages = self.trajectory["messages"] = traj_result["trajectory"]["messages"]
+            # Responses API may emit multiple messages per request; retain request order.
+            responses.append(traj_result["response"])
             # Only the first request continues the final message.
             chat_kwargs.pop("continue_final_message", None)
             turn += 1
@@ -245,6 +250,7 @@ class AgentSession:
         loop_result = dict(
             trajectory=self.trajectory,
             new_message_count=len(messages) - old_message_count,
+            responses=responses,
         )
         return loop_result
 
