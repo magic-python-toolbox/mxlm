@@ -352,7 +352,7 @@ class ChatAPI:
             and message["refusal"] is the refusal text if any (e.g. by OpenAI, or Anthropic's explanation)
         - continue_final_message=True (openai_chat only) continues the final assistant message.
             With response_template, render the partial message and parse the completed response;
-            without it, only plain content can be continued. 
+            without it, only plain content can be continued.
         - Support old completions API when set `completions=True`
         - Support cache when set `cache=True`, cache at /tmp/mxlm-tmp/cache
         """
@@ -390,9 +390,7 @@ class ChatAPI:
                 assert not any(
                     messages[-1].get(key)
                     for key in ("reasoning", "reasoning_content", "tool_calls")
-                ), (
-                    "Structured continuation requires a matching response template; set name_or_path"
-                )
+                ), "Structured continuation requires a matching response template; set name_or_path"
                 messages = messages[:-1] + [dict(messages[-1])]
             kwargs["add_generation_prompt"] = False
             model_name = kwargs["model"].lower()

@@ -3,7 +3,6 @@ from copy import deepcopy
 
 import mximport
 
-
 template_test_trajectory = dict(
     messages=[
         dict(role="system", content="_system_content1_"),

@@ -862,7 +862,10 @@ if __name__ == "__main__":
     for separator in ("", "\n", "\n\n"):
         parsed = template.parse(reasoning_end + separator)
         assert parsed == dict(
-            role="assistant", reasoning="reason", content="", finish_reason=REASONING_END
+            role="assistant",
+            reasoning="reason",
+            content="",
+            finish_reason=REASONING_END,
         ), parsed
         assert template.apply(parsed)["templated_prompt"] == reasoning_end
     for content in ("answer", "\nanswer", "answer\n", "\n"):
@@ -886,7 +889,8 @@ if __name__ == "__main__":
         function = parsed["tool_calls"][0]["function"]
         assert function == dict(
             name="read",
-            arguments='{"path": "/tmp/a\\n"' + ("}" if FUNCTION_END in suffix else ", "),
+            arguments='{"path": "/tmp/a\\n"'
+            + ("}" if FUNCTION_END in suffix else ", "),
         ), function
         canonical = (
             parameter_text + "\n" + (FUNCTION_END if FUNCTION_END in suffix else "")

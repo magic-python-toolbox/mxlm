@@ -222,7 +222,9 @@ class AgentSession:
         while True:
             # A partial tool call must be continued before it can be executed.
             tool_calls = (
-                [] if chat_kwargs.get("continue_final_message") else self.pending_tool_calls
+                []
+                if chat_kwargs.get("continue_final_message")
+                else self.pending_tool_calls
             )
             if tool_calls:
                 names = [tool_call["function"]["name"] for tool_call in tool_calls]
@@ -245,14 +247,18 @@ class AgentSession:
             traj_result = self.chat_api(
                 self.trajectory, return_traj=True, **chat_kwargs
             )
-            messages = self.trajectory["messages"] = traj_result["trajectory"]["messages"]
+            messages = self.trajectory["messages"] = traj_result["trajectory"][
+                "messages"
+            ]
             # Responses API may emit multiple messages per request; retain request order.
             responses.append(traj_result["response"])
             # Only the first request continues the final message.
             chat_kwargs.pop("continue_final_message", None)
             turn += 1
             if not self.pending_tool_calls:
-                self.trajectory["loop_finish_reason"] = messages[-1].get("finish_reason")
+                self.trajectory["loop_finish_reason"] = messages[-1].get(
+                    "finish_reason"
+                )
                 break
             if turn == max_turns:
                 self.trajectory["loop_finish_reason"] = "max_turns"
