@@ -176,8 +176,12 @@ class AgentSession:
         Returns dict(trajectory, new_message_count, responses). The first two follow ChatAPI's
         return_traj; responses collects its response objects in request order for this invocation
         only.
-        The loop pauses and returns with self.pending_tool_calls, when a tool call has no callable in self.tool_name_to_call,
-        or requires approval beyond auto_approve_run_num. Then continue by one of:
+        trajectory["loop_finish_reason"] is why the loop returns, in priority order:
+        - the finish_reason of the final assistant message, e.g. "stop", "length"
+        - "max_turns": the loop has made max_turns requests, leaving self.pending_tool_calls for the next run
+        - "no_callable": a tool call has no callable in self.tool_name_to_call
+        - "require_approval": a tool call requires approval beyond auto_approve_run_num
+        The last two pause the loop with self.pending_tool_calls. Then continue by one of:
         - new_messages=[{"role": "tool", "content": ...}, None, ...]: one for each pending tool call in order,
             tool_call_id and name are completed automatically, and None is called by self.tool_name_to_call
         - auto_approve_run_num=1: approve to call the pending tool calls
@@ -185,9 +189,11 @@ class AgentSession:
 
         - new_messages: messages appended before the loop, e.g. the user message of a new round
         - auto_approve_run_num: how many rounds of tool calls requiring approval can be called, like onPanda's autoApproveRunNum
-        - max_turns: RuntimeError when the loop needs more than max_turns requests, 0 for no limit
+        - max_turns: max requests of this invocation, 0 for no limit
         - continue_final_message: the first request continues the final assistant message, see ChatAPI
         """
+        # A run that raises leaves no stale loop_finish_reason
+        self.trajectory.pop("loop_finish_reason", None)
         messages = self.trajectory["messages"]
         if new_messages:
             tool_calls = self.pending_tool_calls
@@ -220,22 +226,22 @@ class AgentSession:
             )
             if tool_calls:
                 names = [tool_call["function"]["name"] for tool_call in tool_calls]
+                no_callable = not all(name in self.tool_name_to_call for name in names)
                 need_approval = any(
                     self.tool_name_to_require_approval.get(name) == "always"
                     for name in names
                 )
-                if not all(name in self.tool_name_to_call for name in names) or (
-                    need_approval and not auto_approve_run_num
-                ):
+                if no_callable or (need_approval and not auto_approve_run_num):
                     # Pause for the caller to provide or approve the tool calls
                     assert (
                         turn or new_messages
                     ), f"No progress: tool calls {names} have no callable or require approval"
+                    self.trajectory["loop_finish_reason"] = (
+                        "no_callable" if no_callable else "require_approval"
+                    )
                     break
                 auto_approve_run_num -= need_approval
                 messages += [self.call_tool(tool_call) for tool_call in tool_calls]
-            if max_turns and turn == max_turns:
-                raise RuntimeError(f"The agentic loop needs more than {max_turns=}")
             traj_result = self.chat_api(
                 self.trajectory, return_traj=True, **chat_kwargs
             )
@@ -246,6 +252,10 @@ class AgentSession:
             chat_kwargs.pop("continue_final_message", None)
             turn += 1
             if not self.pending_tool_calls:
+                self.trajectory["loop_finish_reason"] = messages[-1].get("finish_reason")
+                break
+            if turn == max_turns:
+                self.trajectory["loop_finish_reason"] = "max_turns"
                 break
         loop_result = dict(
             trajectory=self.trajectory,

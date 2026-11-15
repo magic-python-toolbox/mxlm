@@ -237,6 +237,7 @@ if __name__ == "__main__":
     assert read.call_count == 1
     assert read.call_args.args[0]["function"]["arguments"] == '{"path": "/tmp"}'
     assert result["new_message_count"] == 3
+    assert result["trajectory"]["loop_finish_reason"] == "stop"
     assert [
         response["choices"][0]["message"]["content"] for response in result["responses"]
     ] == ["p\n</parameter>\n</function>\n</tool_call>", "done"]
