@@ -18,7 +18,10 @@ class CorrectionCallResponseTemplate(DeepSeekV4ResponseTemplate):
 
     Explicit reasoning/content tags separate payload whitespace from formatting and
     distinguish an absent channel from an empty one. The message-end marker denotes
-    completion independently of channel closure
+    completion independently of channel closure.
+
+    A call's original id, when present, follows its name in the header. Missing ids are
+    not synthesized, and the final name/id/arguments channel can remain partial.
 
     Only the response body belongs here, not including message headers, user/tool messages
      and multimodal trajectory formatting.
@@ -39,6 +42,7 @@ class CorrectionCallResponseTemplate(DeepSeekV4ResponseTemplate):
     content_tool_calls_separator = "\n"
     eos = "".join(["</", namespace, "message>"])
     emit_eos = True
+    preserve_tool_call_ids = True
 
     @staticmethod
     def match(response_template=None):
@@ -63,6 +67,8 @@ class CorrectionCallResponseTemplate(DeepSeekV4ResponseTemplate):
                     self.tool_calls_begin,
                     self.tool_calls_end,
                     self.invoke_prefix,
+                    self.invoke_prefix + 'id="',
+                    self.invoke_prefix + 'name="',
                     self.invoke_end,
                     self.parameter_prefix,
                     self.parameter_end,
@@ -100,10 +106,11 @@ if __name__ == "__main__":
         content="answer <>&\n\n",
         tool_calls=[
             dict(
+                id="call-1",
                 function=dict(
                     name="read_file",
                     arguments='{"path": "line1\\nline2\\n", "limit": 10}',
-                )
+                ),
             )
         ],
         finish_reason="tool_calls",
@@ -111,7 +118,7 @@ if __name__ == "__main__":
     expected = (
         f"<{cm}reasoning>think\n\n</{cm}reasoning>\n"
         f"<{cm}content>answer <>&\n\n</{cm}content>\n"
-        f'<{cm}tool_calls>\n<{cm}function name="read_file">\n'
+        f'<{cm}tool_calls>\n<{cm}function name="read_file" id="call-1">\n'
         f'<{cm}item key="path" str="1">line1\nline2\n</{cm}item>\n'
         f'<{cm}item key="limit" str="0">10</{cm}item>\n'
         f"</{cm}function>\n</{cm}tool_calls>\n</{cm}message>"
@@ -121,6 +128,7 @@ if __name__ == "__main__":
     assert parsed["reasoning"] == message["reasoning"]
     assert parsed["content"] == message["content"]
     assert parsed["finish_reason"] == "tool_calls"
+    assert parsed["tool_calls"][0]["id"] == message["tool_calls"][0]["id"]
     assert parsed["tool_calls"][0]["function"] == message["tool_calls"][0]["function"]
     assert template.apply(parsed)["templated_prompt"] == expected
     assert template.parse(expected, finish_reason="length")["finish_reason"] == "length"
@@ -167,7 +175,7 @@ if __name__ == "__main__":
         template.tool_calls_begin
         + "\n"
         + template.invoke_prefix
-        + 'read_file">\n'
+        + 'name="read_file" id="call-markers">\n'
         + template.parameter_prefix
         + 'path" str="1">abc'
     )
@@ -183,9 +191,13 @@ if __name__ == "__main__":
 
     # No schema is needed to recover JSON types from str="0".
     message = deepcopy(template_test_trajectory["messages"][4])
+    message["tool_calls"][1].pop("id")
+    message["tool_calls"][2]["id"] = ""
     text = template.apply(message)["templated_prompt"]
     parsed = template.parse(text)
     for original, recovered in zip(message["tool_calls"], parsed["tool_calls"]):
+        assert ("id" in recovered) == ("id" in original)
+        assert recovered.get("id") == original.get("id")
         assert json.loads(original["function"]["arguments"]) == json.loads(
             recovered["function"]["arguments"]
         )
@@ -204,18 +216,50 @@ if __name__ == "__main__":
             tool_calls=[dict(function=dict(name="read_file", arguments=arguments))],
         )
         text = template.apply(message)["templated_prompt"]
-        assert template.apply(template.parse(text))["templated_prompt"] == text
+        parsed = template.parse(text)
+        assert "id" not in parsed["tool_calls"][0]
+        assert template.apply(parsed)["templated_prompt"] == text
+
+    # The last present channel stays open; absent and empty ids are distinct.
+    for tool_call in (
+        dict(id=""),
+        dict(id="call-"),
+        dict(id="", function=dict(name="rea")),
+        dict(id="call-1", function=dict(name="")),
+        dict(id="call-1", function=dict(name="read_fi")),
+        dict(id="call-1", function=dict(name="read", arguments='{"path": "/tm')),
+    ):
+        text = template.apply(dict(role="assistant", tool_calls=[tool_call]))[
+            "templated_prompt"
+        ]
+        parsed = template.parse(text)
+        recovered = parsed["tool_calls"][0]
+        assert {
+            key: value
+            for key, value in recovered.items()
+            if key not in ("type", "index")
+        } == tool_call
+        assert template.apply(parsed)["templated_prompt"] == text
 
     message = dict(
         role="assistant",
         reasoning="think\n",
         content="answer\n",
         tool_calls=[
-            dict(function=dict(name="write", arguments='{"text": "a\\n\\u4e2d"}'))
+            dict(
+                id="call-mapping",
+                function=dict(name="write", arguments='{"text": "a\\n\\u4e2d"}'),
+            )
         ],
         finish_reason="tool_calls",
     )
     applied = dict(template.apply(message), message_index=0, message=message)
+    assert [
+        mapping["key_path"] for mapping in applied["key_path_prompt_mapping"][2:4]
+    ] == [
+        ["tool_calls", 0, "function", "name"],
+        ["tool_calls", 0, "id"],
+    ]
     for mapping in applied["key_path_prompt_mapping"]:
         for offset in range(mapping["text_end"] - mapping["text_start"]):
             index = mapping["text_start"] + offset
@@ -228,6 +272,27 @@ if __name__ == "__main__":
             assert location["path_keys"] == [0] + mapping["key_path"]
             assert location["char_index"] == expected_index
             assert build_templated_char_index(applied, location) == index
+    # A cut in the name must not introduce the following id or arguments.
+    text = applied["templated_prompt"][
+        : applied["key_path_prompt_mapping"][2]["text_start"] + 2
+    ]
+    parsed = template.parse(text)
+    assert parsed["tool_calls"][0]["function"] == dict(name="wr")
+    assert "id" not in parsed["tool_calls"][0]
+    assert template.apply(parsed)["templated_prompt"] == text
+    # Cuts in an id retain the preceding name but do not start arguments.
+    id_mapping = applied["key_path_prompt_mapping"][3]
+    for length in (0, 4, len(message["tool_calls"][0]["id"])):
+        text = applied["templated_prompt"][: id_mapping["text_start"] + length]
+        parsed = template.parse(text)
+        assert parsed["tool_calls"][0]["id"] == message["tool_calls"][0]["id"][:length]
+        assert parsed["tool_calls"][0]["function"] == dict(name="write")
+        assert template.apply(parsed)["templated_prompt"] == text
+    for attribute in ('id="', 'name="'):
+        text = (
+            template.tool_calls_begin + "\n" + template.invoke_prefix + attribute[:-1]
+        )
+        assert template.parse(text)["tool_calls"] == [{}]
     print(
         "CorrectionCallResponseTemplate passed: protocol, finish reasons, whitespace, partials, and mappings"
     )

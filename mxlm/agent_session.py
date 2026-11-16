@@ -19,9 +19,12 @@ class AgentSession:
         or by stdio {"type": "mcp", "command": ..., "args": [...], "env": {...}},
         with optional "require_approval" ("always" | "never"), "tool_name_format" (e.g. "{server_label}__{name}")
         and "ignore_instructions"
+    - Function tool_configs use {"type": "function", "function": {...}}, with optional
+        "require_approval", "tool_name_format" and "server_label". Their execution comes from
+        tool_name_to_call or external tool messages, not from the config itself.
     - Without "tools", all tools of tool_configs are written to trajectory["tools"],
         and the MCP instructions are prepended as system messages like onPanda.
-        Otherwise tool calls are matched to the MCP tools by tool name.
+        Explicit "tools", including [], are kept; configs still register approvals and MCP callables.
     - tool_name_to_call is {tool name: callable(tool_call) -> content of the tool message} of the caller's own tools,
         which take priority over the MCP tools of the same name, so they can short-circuit MCP.
         self.tool_name_to_call holds them together with the MCP tools registered at init
@@ -37,7 +40,27 @@ class AgentSession:
         self.tool_name_to_call = {}
         self.tool_name_to_require_approval = {}
         self._mcp_holder = None
-        if self.trajectory.get("tool_configs"):
+        tool_configs = self.trajectory.get("tool_configs") or []
+        tools_by_config = [[] for _ in tool_configs]
+        instruction_messages = []
+        for index, config in enumerate(tool_configs):
+            if config.get("type") != "function":
+                continue
+            tool = copy.deepcopy(config)
+            for key in ("require_approval", "tool_name_format", "server_label"):
+                tool.pop(key, None)
+            name = config.get("tool_name_format", "{name}").format(
+                **dict(config, name=tool["function"]["name"])
+            )
+            assert (
+                name not in self.tool_name_to_require_approval
+            ), f'Duplicated tool name "{name}", adjust `tool_name_format` of tool_configs to keep tool names unique'
+            tool["function"]["name"] = name
+            tools_by_config[index].append(tool)
+            self.tool_name_to_require_approval[name] = config.get(
+                "require_approval", "never"
+            )
+        if any(config.get("type") != "function" for config in tool_configs):
             # The MCP SDK is async only, so MCP sessions live in the event loop of a background thread
             self._loop = asyncio.new_event_loop()
             self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
@@ -45,7 +68,10 @@ class AgentSession:
             self._closed = asyncio.Event()
             connected = concurrent.futures.Future()
             self._mcp_holder = asyncio.run_coroutine_threadsafe(
-                self._hold_mcp_sessions(connected), self._loop
+                self._hold_mcp_sessions(
+                    connected, tools_by_config, instruction_messages
+                ),
+                self._loop,
             )
             concurrent.futures.wait(
                 [connected, self._mcp_holder],
@@ -53,18 +79,26 @@ class AgentSession:
             )
             if self._mcp_holder.done():
                 self.close()  # Raise the connection error
+        if tool_configs and "tools" not in self.trajectory:
+            self.trajectory["tools"] = [
+                tool for tools in tools_by_config for tool in tools
+            ]
+            self.trajectory["messages"][:0] = instruction_messages
         # The given callables take priority over the MCP tools of the same name
         self.tool_name_to_call.update(tool_name_to_call or {})
 
-    async def _hold_mcp_sessions(self, connected):
+    async def _hold_mcp_sessions(
+        self, connected, tools_by_config, instruction_messages
+    ):
         # MCP contexts must be entered and exited in the same task, so this task holds them until close()
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         from mcp.client.streamable_http import streamable_http_client
 
-        tools, instruction_messages = [], []
         async with contextlib.AsyncExitStack() as stack:
-            for config in self.trajectory["tool_configs"]:
+            for index, config in enumerate(self.trajectory["tool_configs"]):
+                if config.get("type") == "function":
+                    continue
                 if "command" in config:
                     stdio_keys = ["command", "args", "env", "cwd"]
                     transport = stdio_client(
@@ -91,7 +125,7 @@ class AgentSession:
                         **dict(config, name=mcp_tool["name"])
                     )
                     assert (
-                        name not in self.tool_name_to_call
+                        name not in self.tool_name_to_require_approval
                     ), f'Duplicated tool name "{name}", adjust `tool_name_format` of tool_configs to keep tool names unique'
                     self.tool_name_to_call[name] = functools.partial(
                         self._call_mcp_tool, session, mcp_tool["name"]
@@ -99,7 +133,7 @@ class AgentSession:
                     self.tool_name_to_require_approval[name] = config.get(
                         "require_approval", "never"
                     )
-                    tools.append(
+                    tools_by_config[index].append(
                         {
                             "type": "function",
                             "function": {
@@ -109,9 +143,6 @@ class AgentSession:
                             },
                         }
                     )
-            if "tools" not in self.trajectory:
-                self.trajectory["tools"] = tools
-                self.trajectory["messages"][:0] = instruction_messages
             connected.set_result(None)
             await self._closed.wait()
 

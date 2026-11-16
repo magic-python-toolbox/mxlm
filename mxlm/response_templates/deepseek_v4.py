@@ -35,6 +35,7 @@ class DeepSeekV4ResponseTemplate:
     content_tool_calls_separator = "\n\n"
     eos = "".join(["<｜", "end▁of▁sentence", "｜>"])
     emit_eos = False
+    preserve_tool_call_ids = False
 
     @staticmethod
     def match(response_template=None):
@@ -56,7 +57,12 @@ class DeepSeekV4ResponseTemplate:
             ["</", self.namespace, self.tool_calls_block_name, ">"]
         )
         self.invoke_prefix = "".join(
-            ["<", self.namespace, self.tool_call_tag_name, ' name="']
+            [
+                "<",
+                self.namespace,
+                self.tool_call_tag_name,
+                " " if self.preserve_tool_call_ids else ' name="',
+            ]
         )
         self.invoke_end = "".join(["</", self.namespace, self.tool_call_tag_name, ">"])
         self.parameter_prefix = "".join(
@@ -149,10 +155,15 @@ class DeepSeekV4ResponseTemplate:
             ):
                 function = tool_call.get("function") or {}
                 templated_prompt += self.invoke_prefix
+                if self.preserve_tool_call_ids and (function or "id" not in tool_call):
+                    templated_prompt += 'name="'
                 if "name" in function:
                     append_mapped(
                         ["tool_calls", position, "function", "name"], function["name"]
                     )
+                if self.preserve_tool_call_ids and "id" in tool_call:
+                    templated_prompt += '" id="' if function else 'id="'
+                    append_mapped(["tool_calls", position, "id"], tool_call["id"])
                 if "arguments" not in function:
                     continue
                 templated_prompt += '">\n'
@@ -289,16 +300,43 @@ class DeepSeekV4ResponseTemplate:
                 invoke_start = text.find(self.invoke_prefix, cursor)
                 if invoke_start == -1:
                     break
-                name_start = invoke_start + len(self.invoke_prefix)
-                name_end = text.find('"', name_start)
-                name = text[name_start : len(text) if name_end == -1 else name_end]
-                tool_call = dict(
-                    type="function", index=len(tool_calls), function=dict(name=name)
-                )
+                header_end = invoke_start + len(self.invoke_prefix)
+                tool_call = dict(type="function", index=len(tool_calls))
                 tool_calls.append(tool_call)
-                if name_end == -1 or text[name_end + 1 : name_end + 2] != ">":
+                if not self.preserve_tool_call_ids or text.startswith(
+                    'name="', header_end
+                ):
+                    name_start = header_end + (
+                        len('name="') if self.preserve_tool_call_ids else 0
+                    )
+                    name_end = text.find('"', name_start)
+                    tool_call["function"] = dict(
+                        name=text[
+                            name_start : len(text) if name_end == -1 else name_end
+                        ]
+                    )
+                    if name_end == -1:
+                        break
+                    header_end = name_end + 1
+                    if self.preserve_tool_call_ids and text.startswith(
+                        ' id="', header_end
+                    ):
+                        header_end += 1
+                if self.preserve_tool_call_ids and text.startswith('id="', header_end):
+                    id_start = header_end + len('id="')
+                    id_end = text.find('"', id_start)
+                    tool_call["id"] = text[
+                        id_start : len(text) if id_end == -1 else id_end
+                    ]
+                    if id_end == -1:
+                        break
+                    header_end = id_end + 1
+                if (
+                    "function" not in tool_call
+                    or text[header_end : header_end + 1] != ">"
+                ):
                     break
-                body_start = name_end + 2
+                body_start = header_end + 1
                 next_invoke = text.find(self.invoke_prefix, body_start)
                 invoke_close = text.find(self.invoke_end, body_start)
                 body_end = min(
@@ -409,6 +447,8 @@ class DeepSeekV4ResponseTemplate:
             for call in message.get("tool_calls", [])
         ):
             message["finish_reason"] = "tool_calls"
+        if self.preserve_tool_call_ids:
+            return message
         return normalize_message_tool_calls(message, messages)
 
 
