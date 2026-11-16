@@ -1,2 +1,3 @@
 # openai # replaced by requests
 mximport
+python-dotenv

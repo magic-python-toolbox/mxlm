@@ -120,7 +120,7 @@ class ChatAPI:
             top_p=top_p,
         )
         self.default_kwargs.update(default_kwargs)
-        from .response_templates import build_response_template
+        from mxlm.response_templates import build_response_template
 
         self.response_template = build_response_template(
             dict(name_or_path=name_or_path or self.model)
@@ -605,19 +605,33 @@ class ChatAPI:
     @classmethod
     def free_api(
         cls,
-        api_key="ak-onPandaTestKey",
-        base_url="https://vllm-test-api.diyer22.com/v1",
+        api_key=None,
+        base_url=None,
         stream=True,
         **kwargs,
     ):
-        return cls(api_key=api_key, base_url=base_url, stream=stream, **kwargs)
+        """Use explicit arguments, OPENAI_CHAT_* settings, then the public test API."""
+        from dotenv import load_dotenv, find_dotenv
+
+        load_dotenv(find_dotenv(".env.local"))
+        kwargs["model"] = kwargs.get("model") or os.environ.get("OPENAI_CHAT_MODEL")
+        return cls(
+            api_key=api_key
+            or os.environ.get("OPENAI_CHAT_API_KEY")
+            or "ak-onPandaTestKey",
+            base_url=base_url
+            or os.environ.get("OPENAI_CHAT_BASE_URL")
+            or "https://vllm-test-api.diyer22.com/v1",
+            stream=stream,
+            **kwargs,
+        )
 
 
 if __name__ == "__main__":
     from boxx import tree
-    from mxlm.api_protocols import example_chat_api, example_trajectory
+    from mxlm.api_protocols import example_trajectory
 
-    client = example_chat_api("openai_chat")
+    client = ChatAPI.free_api()
     print(client)
     msg = client(stream=True)
     # print(msg)
