@@ -7,6 +7,7 @@ import os
 import time
 import urllib.parse
 import warnings
+from pathlib import Path
 
 _DEBUG_LOG_STRING_LIMIT = 4000
 _DEBUG_LOG_STRING_KEEP = 1000
@@ -608,13 +609,13 @@ class ChatAPI:
         cls,
         api_key=None,
         base_url=None,
-        stream=True,
+        stream=False,
         **kwargs,
     ):
         """Use explicit arguments, OPENAI_CHAT_* settings, then the public test API."""
-        from dotenv import load_dotenv, find_dotenv
+        from dotenv import load_dotenv
 
-        load_dotenv(find_dotenv(".env.local"))
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env.local")
         kwargs["model"] = kwargs.get("model") or os.environ.get("OPENAI_CHAT_MODEL")
         return cls(
             api_key=api_key

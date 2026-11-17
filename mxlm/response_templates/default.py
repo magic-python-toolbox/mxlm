@@ -119,9 +119,9 @@ class DefaultResponseTemplate:
 
     def __init__(self, response_template=None, special_tokens=None):
         special_tokens = special_tokens or {}
-        self.name_or_path = (
-            (response_template or {}).get("name_or_path") or self.default_name_or_path
-        )
+        self.name_or_path = (response_template or {}).get(
+            "name_or_path"
+        ) or self.default_name_or_path
         self.config = dict(response_template or {}, name_or_path=self.name_or_path)
         self.reasoning_marker = special_tokens.get(
             "reasoning", _special_marker("reasoning")
@@ -454,6 +454,7 @@ def test_default_response_template():
             "key_path_prompt_mapping range",
         )
     import boxx.g
+
     return len(canonical_cases)
 
 
