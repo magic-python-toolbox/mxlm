@@ -88,9 +88,10 @@ class ChatAPI:
         if model is None and base_url and ":" not in base_url and "/" not in base_url:
             base_url, model = model, base_url
         if protocol == "openai_chat":
-            temperature = 0.8 if temperature is None else temperature
+            # TODO delete commented old defauts
+            # temperature = 0.8 if temperature is None else temperature
             # avoid 16k context model error
-            max_tokens = 15360 if max_tokens is None else max_tokens
+            # max_tokens = 15360 if max_tokens is None else max_tokens
             top_p = 0.95 if top_p is None else top_p
         self.protocol = protocol
         self.reasoning_key = reasoning_key
