@@ -27,8 +27,10 @@ class AgentSession:
         Explicit "tools", including [], are kept; configs still register approvals and MCP callables.
     - tool_name_to_call is {tool name: callable(tool_call) -> content of the tool message} of the caller's own tools,
         which take priority over the MCP tools of the same name, so they can short-circuit MCP.
-        self.tool_name_to_call holds them together with the MCP tools registered at init
-    - self.tool_name_to_require_approval is {tool name: "always" | "never"}
+        self.tool_name_to_call is the dispatch table while open. Runtime edits are local to that opening.
+    - self.tool_name_to_require_approval is {tool name: "always" | "never"} while open.
+    - open() or entering a with block registers tools and connects MCP servers.
+        Opening a clone reconnects MCP; it does not restore the server's state or replay tool calls.
 
     >>> with AgentSession(chat_api, trajectory) as agent:
     ...     trajectory = agent.run_agentic_loop()["trajectory"]
@@ -37,9 +39,21 @@ class AgentSession:
     def __init__(self, chat_api, trajectory, tool_name_to_call=None):
         self.chat_api = chat_api
         self.trajectory = copy.deepcopy(trajectory)
-        self.tool_name_to_call = {}
+        self._initial_tool_name_to_call = dict(tool_name_to_call or {})
+        self.tool_name_to_call = None
         self.tool_name_to_require_approval = {}
         self._mcp_holder = None
+
+    def clone(self):
+        """Return an unopened copy of the current trajectory and chat API, reusing the original callables."""
+        return type(self)(
+            self.chat_api.clone(), self.trajectory, self._initial_tool_name_to_call
+        )
+
+    def open(self):
+        """Register tools, connect MCP servers and return this session."""
+        assert self.tool_name_to_call is None, "AgentSession is already open"
+        require_approval = {}
         tool_configs = self.trajectory.get("tool_configs") or []
         tools_by_config = [[] for _ in tool_configs]
         instruction_messages = []
@@ -53,13 +67,13 @@ class AgentSession:
                 **dict(config, name=tool["function"]["name"])
             )
             assert (
-                name not in self.tool_name_to_require_approval
+                name not in require_approval
             ), f'Duplicated tool name "{name}", adjust `tool_name_format` of tool_configs to keep tool names unique'
             tool["function"]["name"] = name
             tools_by_config[index].append(tool)
-            self.tool_name_to_require_approval[name] = config.get(
-                "require_approval", "never"
-            )
+            require_approval[name] = config.get("require_approval", "never")
+        self.tool_name_to_require_approval = require_approval
+        self.tool_name_to_call = {}
         if any(config.get("type") != "function" for config in tool_configs):
             # The MCP SDK is async only, so MCP sessions live in the event loop of a background thread
             self._loop = asyncio.new_event_loop()
@@ -85,7 +99,8 @@ class AgentSession:
             ]
             self.trajectory["messages"][:0] = instruction_messages
         # The given callables take priority over the MCP tools of the same name
-        self.tool_name_to_call.update(tool_name_to_call or {})
+        self.tool_name_to_call.update(self._initial_tool_name_to_call)
+        return self
 
     async def _hold_mcp_sessions(
         self, connected, tools_by_config, instruction_messages
@@ -181,6 +196,7 @@ class AgentSession:
 
     def call_tool(self, tool_call):
         """Call the tool by self.tool_name_to_call, returns the tool message"""
+        assert self.tool_name_to_call is not None, "AgentSession is not open"
         function = tool_call["function"]
         call = self.tool_name_to_call[function["name"]]
         try:
@@ -223,6 +239,7 @@ class AgentSession:
         - max_turns: max requests of this invocation, 0 for no limit
         - continue_final_message: the first request continues the final assistant message, see ChatAPI
         """
+        assert self.tool_name_to_call is not None, "AgentSession is not open"
         # A run that raises leaves no stale loop_finish_reason
         self.trajectory.pop("loop_finish_reason", None)
         messages = self.trajectory["messages"]
@@ -302,16 +319,19 @@ class AgentSession:
         return loop_result
 
     def close(self):
+        self.tool_name_to_call = None
+        self.tool_name_to_require_approval.clear()
         if self._mcp_holder:
             self._loop.call_soon_threadsafe(self._closed.set)
             concurrent.futures.wait([self._mcp_holder])
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join()
             self._loop.close()
-            self._mcp_holder.result()  # Raise the error of MCP sessions if any
+            holder, self._mcp_holder = self._mcp_holder, None
+            holder.result()  # Raise the error of MCP sessions if any
 
     def __enter__(self):
-        return self
+        return self.open()
 
     def __exit__(self, *exc_info):
         self.close()
@@ -328,10 +348,14 @@ if __name__ == "__main__":
         tree(mcp_loop_result)
     # %%
     # Pause at tool calls without callable, then provide tool messages, and None is called by tool_name_to_call
-    agent = AgentSession(chat_api, example_trajectory)
-    agent.run_agentic_loop()
-    agent.tool_name_to_call["get_weather"] = lambda tool_call: tree(tool_call) or "21°C"
-    new_messages = [None] * (len(agent.pending_tool_calls) - 1)
-    new_messages.append({"role": "tool", "content": "15°C"})
-    loop_result = agent.run_agentic_loop(new_messages)
+    with AgentSession(chat_api, example_trajectory) as agent:
+        agent.run_agentic_loop()
+        branch = agent.clone()
+    with branch:
+        branch.tool_name_to_call["get_weather"] = (
+            lambda call: tree({"call": call}) or "21°C"
+        )
+        new_messages = [None] * (len(branch.pending_tool_calls) - 1)
+        new_messages.append({"role": "tool", "content": "15°C"})
+        loop_result = branch.run_agentic_loop(new_messages)
     tree(loop_result)

@@ -6,19 +6,12 @@ if __name__ == "__main__":
     from unittest.mock import Mock
 
     from mxlm import AgentSession, ChatAPI
-    from mxlm.response_templates import (
-        DeepSeekV4ResponseTemplate,
-        Qwen3p5ResponseTemplate,
-    )
+    from mxlm.response_templates import Qwen3p5ResponseTemplate
 
     chat = ChatAPI(model="deployment", name_or_path="Qwen/Qwen3.5-35B-A3B")
     assert isinstance(chat.response_template, Qwen3p5ResponseTemplate)
     assert "name_or_path" not in chat.default_kwargs
     assert ChatAPI(model="unknown").response_template is None
-    assert isinstance(
-        ChatAPI(model="deepseek-ai/DeepSeek-V4-Flash").response_template,
-        DeepSeekV4ResponseTemplate,
-    )
     user = dict(role="user", content="q")
 
     # Echo changes the wire response, not the complete-message trajectory contract.
@@ -69,7 +62,7 @@ if __name__ == "__main__":
 
     # Only explicit empty reasoning with a stopped content suffix closes open reasoning.
     for model in ("Qwen/Qwen3.5-35B-A3B", "deepseek-ai/DeepSeek-V4-Flash"):
-        chat = ChatAPI(model=model)
+        chat = ChatAPI(model=model, name_or_path=model)
         for echo in (False, True):
             for reasoning_fields, finish_reason, content, expected in (
                 (
@@ -168,8 +161,8 @@ if __name__ == "__main__":
             )
     assert plain.client.chat.completions.create.call_count == 2
 
-    # A content-only partial still uses its model's response template.
-    deepseek = ChatAPI(model="deepseek-ai/DeepSeek-V4-Flash")
+    # A content-only partial still uses the configured response template.
+    deepseek = ChatAPI(model="deepseek", name_or_path="deepseek-ai/DeepSeek-V4-Flash")
     deepseek.client.chat.completions.create = Mock(
         return_value=SimpleNamespace(
             dict=lambda: dict(
@@ -196,7 +189,7 @@ if __name__ == "__main__":
     ] == dict(role="assistant", content="</think>answer", prefix=True)
 
     # Complete an unfinished call before AgentSession dispatches it, then resume normal rollout.
-    chat = ChatAPI(model="Qwen/Qwen3.5-35B-A3B")
+    chat = ChatAPI(model="qwen", name_or_path="Qwen/Qwen3.5-35B-A3B")
     tools = [
         dict(
             type="function",

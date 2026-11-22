@@ -4,6 +4,7 @@ import copy
 import importlib
 import json
 import os
+import pickle
 import time
 import urllib.parse
 import warnings
@@ -77,7 +78,7 @@ class ChatAPI:
         is_reasoning=None,  # is this model a reasoning model.
         protocol="openai_chat",  # "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini_generate_content"
         reasoning_key=None,  # "reasoning" | "reasoning_content" of openai_chat server, None to infer
-        name_or_path=None,  # Response template identity, defaults to the API model name
+        name_or_path=None,  # Set explicitly to select a response template
         **default_kwargs,
     ):
         # import openai as openai
@@ -124,11 +125,18 @@ class ChatAPI:
         self.default_kwargs.update(default_kwargs)
         from mxlm.response_templates import build_response_template
 
-        self.response_template = build_response_template(
-            dict(name_or_path=name_or_path or self.model)
+        self.name_or_path = name_or_path
+        self.response_template = (
+            build_response_template(dict(name_or_path=self.name_or_path))
+            if name_or_path
+            else None
         )
         self.parser = parser
         self.is_reasoning = is_reasoning  # If set None, it will be automatically set a boolen on the first request
+
+    def clone(self):
+        """Copy the current instance via pickle; custom parsers must be picklable."""
+        return pickle.loads(pickle.dumps(self))
 
     def get_model_list(self):
         return self.client.models.list().dict()["data"]
@@ -639,5 +647,7 @@ if __name__ == "__main__":
     # print(msg)
     new_traj = client(example_trajectory, return_traj=1)
     tree(new_traj)
-    stream_traj = client(example_trajectory, return_traj=1, stream=True)
+    stream_client = client.clone()
+    stream_client.default_kwargs["stream"] = True
+    stream_traj = stream_client(example_trajectory, return_traj=1)
     tree(stream_traj)
