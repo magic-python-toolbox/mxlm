@@ -50,6 +50,15 @@ class AgentSession:
             self.chat_api.clone(), self.trajectory, self._initial_tool_name_to_call
         )
 
+    def restore(self, trajectory):
+        """Restore the host environment to the state of the target's executed tool calls.
+
+        The host must supply this hook. If equal tool outputs can represent different
+        states, retain a checkpoint reference with the tool result. Restore the
+        environment only: the policy loop sets messages and handles pending calls.
+        """
+        raise NotImplementedError("The host must implement tool environment restoration")
+
     def open(self):
         """Register tools, connect MCP servers and return this session."""
         assert self.tool_name_to_call is None, "AgentSession is already open"
