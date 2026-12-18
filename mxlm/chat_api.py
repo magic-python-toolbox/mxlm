@@ -400,7 +400,12 @@ class ChatAPI:
                 assert not any(
                     messages[-1].get(key)
                     for key in ("reasoning", "reasoning_content", "tool_calls")
-                ), "Structured continuation requires a matching response template; set name_or_path"
+                ), (
+                    "Structured continuation failed: no response template matched "
+                    f"name_or_path={self.name_or_path!r}"
+                    if self.name_or_path
+                    else "Set name_or_path to enable structured continuation"
+                )
                 messages = messages[:-1] + [dict(messages[-1])]
             kwargs["add_generation_prompt"] = False
             model_name = kwargs["model"].lower()

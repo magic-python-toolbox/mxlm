@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Response template for the Step-3.5 through Step-3.9 Flash family."""
+"""Response template for Step-3.5 through Step-3.9 Flash and Step-5."""
 
 import re
 import mximport
@@ -20,7 +20,7 @@ with mximport.inpkg():
 
 
 class Step3p5ResponseTemplate(Qwen3p5ResponseTemplate):
-    """Step Flash uses Qwen-style XML calls with different response separators."""
+    """Step models use Qwen-style XML calls with different response separators."""
 
     default_name_or_path = "stepfun-ai/Step-3.7-Flash"
     reasoning_content_separator = "\n"
@@ -31,7 +31,7 @@ class Step3p5ResponseTemplate(Qwen3p5ResponseTemplate):
     def match(response_template=None):
         return bool(
             re.match(
-                r"stepfun-ai/Step-3\.[5-9]-Flash(-|$)",
+                r"(?:stepfun-ai/)?(?:Step-3\.[5-9]-Flash|Step-5)(?:-|$)",
                 (response_template or {}).get("name_or_path") or "",
                 re.IGNORECASE,
             )
