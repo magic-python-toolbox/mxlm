@@ -90,42 +90,35 @@ def _is_finite_number(value):
 
 
 def _parameter_value_to_json_text(value, schema=None):
-    string_value = json.dumps(value, ensure_ascii=False)
-    if not schema:
-        return string_value
-    schema_type = schema.get("type")
-    schema_types = schema_type if isinstance(schema_type, list) else [schema_type]
-    if len(schema_types) != 1 or not isinstance(schema_types[0], str):
-        return string_value
-    schema_type = schema_types[0]
-    if schema_type == "string":
-        return string_value
-    if schema_type == "boolean":
-        if value in ("True", "true"):
-            return "true"
-        if value in ("False", "false"):
-            return "false"
-        return string_value
-    if schema_type == "null":
-        return "null" if value in ("None", "null") else string_value
-
-    try:
-        parsed_value = json.loads(value)
-    except ValueError:
-        return string_value
-    if schema_type == "number":
-        return value if _is_finite_number(parsed_value) else string_value
-    if schema_type == "integer":
-        return (
-            value
-            if _is_finite_number(parsed_value) and float(parsed_value).is_integer()
-            else string_value
-        )
-    if schema_type == "array":
-        return value if isinstance(parsed_value, list) else string_value
-    if schema_type == "object":
-        return value if isinstance(parsed_value, dict) else string_value
-    return string_value
+    schema_types = (schema or {}).get("type", "string")
+    if not isinstance(schema_types, list):
+        schema_types = [schema_types]
+    parsed_value = None
+    # XML has no type tags, so the first matching schema type wins, including string.
+    for schema_type in schema_types:
+        if schema_type == "string":
+            break
+        if schema_type == "boolean" and value in ("True", "true", "False", "false"):
+            return value.lower()
+        if schema_type == "null" and value in ("None", "null"):
+            return "null"
+        if parsed_value is None:
+            try:
+                parsed_value = json.loads(value)
+            except ValueError:
+                parsed_value = value
+        if (
+            (schema_type == "number" and _is_finite_number(parsed_value))
+            or (
+                schema_type == "integer"
+                and _is_finite_number(parsed_value)
+                and float(parsed_value).is_integer()
+            )
+            or (schema_type == "array" and isinstance(parsed_value, list))
+            or (schema_type == "object" and isinstance(parsed_value, dict))
+        ):
+            return value
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _build_arguments_prefix(parameters, function_closed, parameters_schema=None):
@@ -636,6 +629,9 @@ def test_qwen3p5_response_template():
                         flag=dict(type="boolean"),
                         list=dict(type="array"),
                         obj=dict(type="object"),
+                        timeout={"type": ["integer", "null"]},
+                        count={"type": ["integer", "string"]},
+                        code={"type": ["string", "integer"]},
                     ),
                 ),
             ),
@@ -719,6 +715,26 @@ def test_qwen3p5_response_template():
             '{"limit": 10}',
             PARAMETER_BEGIN + "limit>\n10\n" + PARAMETER_END + "\n" + FUNCTION_END,
             '{"limit": 10}',
+        ],
+        [
+            '{"timeout": 10}',
+            PARAMETER_BEGIN + "timeout>\n10\n" + PARAMETER_END + "\n" + FUNCTION_END,
+            '{"timeout": 10}',
+        ],
+        [
+            '{"timeout": null}',
+            PARAMETER_BEGIN + "timeout>\nNone\n" + PARAMETER_END + "\n" + FUNCTION_END,
+            '{"timeout": null}',
+        ],
+        [
+            '{"count": 10}',
+            PARAMETER_BEGIN + "count>\n10\n" + PARAMETER_END + "\n" + FUNCTION_END,
+            '{"count": 10}',
+        ],
+        [
+            '{"code": "10"}',
+            PARAMETER_BEGIN + "code>\n10\n" + PARAMETER_END + "\n" + FUNCTION_END,
+            '{"code": "10"}',
         ],
         ["{}", FUNCTION_END, "{}"],
         # Arguments that are not a JSON object prefix stay verbatim in the function body.
